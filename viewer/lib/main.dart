@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:material_ui/material_ui.dart';
 
 import 'discovery.dart';
+import 'favorites.dart';
 import 'protocol.dart';
 
 void main() {
@@ -34,6 +35,12 @@ class _ViewerPageState extends State<ViewerPage> {
   final connection = RemoteConnection();
   final discovery = HostDiscovery();
   final transform = TransformationController();
+  final favoriteStore = FavoriteStore();
+  List<FavoriteHost> _favorites = [];
+  bool _favoritesReady = false;
+  bool _busy = false;
+  bool _rememberPassword = false;
+  String? _selectedName;
   TransportMode transport = TransportMode.tcp;
 
   @override
@@ -42,6 +49,12 @@ class _ViewerPageState extends State<ViewerPage> {
     connection.addListener(_refresh);
     discovery.addListener(_refresh);
     discovery.scan();
+    _run('Could not load favorites', () async {
+      final favorites = await favoriteStore.load();
+      if (!mounted) return;
+      _favorites = favorites;
+      _favoritesReady = true;
+    });
   }
 
   void _refresh() {
@@ -61,38 +74,150 @@ class _ViewerPageState extends State<ViewerPage> {
     super.dispose();
   }
 
-  Future<void> _connect() async {
+  FavoriteHost? get _enteredHost {
+    final address = host.text.trim();
     final number = int.tryParse(port.text.trim());
-    if (host.text.trim().isEmpty ||
-        number == null ||
-        number < 1 ||
-        number > 65535) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Enter a host and valid port')),
+    if (address.isEmpty || number == null || number < 1 || number > 65535) {
+      return null;
+    }
+    return FavoriteHost(address: address, port: number, name: _selectedName);
+  }
+
+  FavoriteHost? _favoriteFor(FavoriteHost? endpoint) =>
+      _favorites.where((favorite) => favorite.key == endpoint?.key).firstOrNull;
+
+  void _notice(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
+
+  Future<void> _run(
+    String errorMessage,
+    Future<void> Function() operation,
+  ) async {
+    if (_busy) return;
+    setState(() => _busy = true);
+    try {
+      await operation();
+    } catch (_) {
+      if (mounted) _notice(errorMessage);
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _updateFavorites(List<FavoriteHost> favorites) async {
+    await favoriteStore.save(favorites);
+    if (mounted) _favorites = favorites;
+  }
+
+  void _endpointEdited(String _) {
+    setState(() {
+      password.clear();
+      _rememberPassword = false;
+      _selectedName = null;
+    });
+  }
+
+  Future<void> _selectHost(FavoriteHost selected) async {
+    await _run('Could not read the saved password. Enter it to connect.', () async {
+      final favorite = _favoriteFor(selected);
+      host.text = selected.address;
+      port.text = selected.port.toString();
+      password.clear();
+      _rememberPassword = favorite?.hasPassword ?? false;
+      _selectedName = selected.name;
+      if (favorite != null && favorite.hasPassword) {
+        final saved = await favoriteStore.readPassword(favorite);
+        if (!mounted) return;
+        password.text = saved ?? '';
+        _rememberPassword = saved != null;
+      }
+    });
+  }
+
+  Future<void> _toggleFavorite(FavoriteHost endpoint) async {
+    await _run('Could not update favorites', () async {
+      final existing = _favoriteFor(endpoint);
+      if (existing == null) {
+        await _updateFavorites([..._favorites, endpoint]);
+        return;
+      }
+      if (existing.hasPassword) await favoriteStore.deletePassword(existing);
+      await _updateFavorites(
+        _favorites.where((favorite) => favorite.key != existing.key).toList(),
       );
+      if (mounted && _enteredHost?.key == existing.key) {
+        if (_rememberPassword) password.clear();
+        _rememberPassword = false;
+      }
+    });
+  }
+
+  Future<void> _setRememberPassword(bool remember) async {
+    final favorite = _favoriteFor(_enteredHost);
+    if (!remember && favorite != null && favorite.hasPassword) {
+      await _run('Could not forget the saved password', () async {
+        await favoriteStore.deletePassword(favorite);
+        await _updateFavorites([
+          for (final entry in _favorites)
+            if (entry.key == favorite.key) entry.withPassword(false) else entry,
+        ]);
+        if (mounted) _rememberPassword = false;
+      });
+    } else {
+      setState(() => _rememberPassword = remember);
+    }
+  }
+
+  Future<void> _connect() async {
+    if (_busy) return;
+    final endpoint = _enteredHost;
+    if (endpoint == null) {
+      _notice('Enter a host and valid port');
       return;
     }
-    transform.value = Matrix4.identity();
-    await connection.connect(host.text.trim(), number, password.text,
-        transport: transport);
-    password.clear();
-  }
+    await _run('Could not read or save the password', () async {
+      final favorite = _favoriteFor(endpoint);
+      var enteredPassword = password.text;
+      if (_rememberPassword &&
+          enteredPassword.isEmpty &&
+          favorite != null &&
+          favorite.hasPassword) {
+        enteredPassword = await favoriteStore.readPassword(favorite) ?? '';
+      }
+      if (!mounted) return;
+      transform.value = Matrix4.identity();
+      final authenticated = await connection.connect(
+        endpoint.address,
+        endpoint.port,
+        enteredPassword,
+        transport: transport,
+      );
+      if (!mounted || !authenticated) return;
+      password.clear();
+      if (!_rememberPassword) return;
 
-  void _selectHost(DiscoveredHost selected) {
-    host.text = selected.address;
-    port.text = selected.port.toString();
-  }
-
-  String _endpoint(DiscoveredHost found) {
-    final address =
-        found.address.contains(':') ? '[${found.address}]' : found.address;
-    return '$address:${found.port}';
+      await favoriteStore.writePassword(endpoint, enteredPassword);
+      if (favorite?.hasPassword == true) return;
+      try {
+        await _updateFavorites([
+          ..._favorites.where((entry) => entry.key != endpoint.key),
+          (favorite ?? endpoint).withPassword(true),
+        ]);
+      } catch (_) {
+        await favoriteStore.deletePassword(endpoint);
+        rethrow;
+      }
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final landscape =
         MediaQuery.orientationOf(context) == Orientation.landscape;
+    final enteredHost = _enteredHost;
     return Scaffold(
       appBar: AppBar(
         title: const Text('Remote Viewer', overflow: TextOverflow.ellipsis),
@@ -179,6 +304,26 @@ class _ViewerPageState extends State<ViewerPage> {
                     child: Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
+                        if (_favorites.isNotEmpty) ...[
+                          const Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: Text(
+                              'Favorites',
+                              style: TextStyle(fontWeight: FontWeight.w600),
+                            ),
+                          ),
+                          for (final favorite in _favorites)
+                            ListTile(
+                              contentPadding: EdgeInsets.zero,
+                              title: Text(favorite.name ?? favorite.endpoint),
+                              subtitle: favorite.name == null
+                                  ? null
+                                  : Text(favorite.endpoint),
+                              onTap: _busy ? null : () => _selectHost(favorite),
+                              trailing: _favoriteButton(favorite),
+                            ),
+                          const Divider(height: 24),
+                        ],
                         Row(
                           children: [
                             const Expanded(
@@ -209,18 +354,26 @@ class _ViewerPageState extends State<ViewerPage> {
                             ),
                           )
                         else
-                          ...discovery.hosts.map(
-                            (found) => ListTile(
+                          ...discovery.hosts.map((found) {
+                            final endpoint = FavoriteHost(
+                              address: found.address,
+                              port: found.port,
+                              name: found.name,
+                            );
+                            return ListTile(
                               contentPadding: EdgeInsets.zero,
                               leading: const Icon(Icons.computer),
                               title: Text(found.name),
-                              subtitle: Text(_endpoint(found)),
-                              onTap: () => _selectHost(found),
-                            ),
-                          ),
+                              subtitle: Text(endpoint.endpoint),
+                              onTap: _busy ? null : () => _selectHost(endpoint),
+                              trailing: _favoriteButton(endpoint),
+                            );
+                          }),
                         const Divider(height: 32),
                         TextField(
                           controller: host,
+                          enabled: !_busy,
+                          onChanged: _endpointEdited,
                           decoration: const InputDecoration(
                             labelText: 'Host',
                             hintText: '192.168.1.25',
@@ -228,16 +381,30 @@ class _ViewerPageState extends State<ViewerPage> {
                         ),
                         TextField(
                           controller: port,
+                          enabled: !_busy,
+                          onChanged: _endpointEdited,
                           decoration: const InputDecoration(labelText: 'Port'),
                           keyboardType: TextInputType.number,
                         ),
                         TextField(
                           controller: password,
+                          enabled: !_busy,
                           decoration: const InputDecoration(
                             labelText: 'Password',
                           ),
                           obscureText: true,
+                          autocorrect: false,
+                          enableSuggestions: false,
                           onSubmitted: (_) => _connect(),
+                        ),
+                        CheckboxListTile(
+                          contentPadding: EdgeInsets.zero,
+                          controlAffinity: ListTileControlAffinity.leading,
+                          title: const Text('Save password in favorites'),
+                          value: _rememberPassword,
+                          onChanged: !_busy && _favoritesReady && enteredHost != null
+                              ? (value) => _setRememberPassword(value ?? false)
+                              : null,
                         ),
                         const SizedBox(height: 12),
                         DropdownButtonFormField<TransportMode>(
@@ -255,15 +422,24 @@ class _ViewerPageState extends State<ViewerPage> {
                               child: Text('WebRTC (LAN)'),
                             ),
                           ],
-                          onChanged: (value) {
-                            if (value != null)
-                              setState(() => transport = value);
-                          },
+                          onChanged: _busy
+                              ? null
+                              : (value) {
+                                  if (value != null) {
+                                    setState(() => transport = value);
+                                  }
+                                },
                         ),
                         const SizedBox(height: 20),
-                        FilledButton(
-                          onPressed: _connect,
-                          child: const Text('Connect'),
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            FilledButton(
+                              onPressed: _busy ? null : _connect,
+                              child: const Text('Connect'),
+                            ),
+                            _favoriteButton(enteredHost),
+                          ],
                         ),
                         const SizedBox(height: 12),
                         Text(connection.status),
@@ -280,6 +456,21 @@ class _ViewerPageState extends State<ViewerPage> {
                 ),
               ),
             ),
+    );
+  }
+
+  Widget _favoriteButton(FavoriteHost? endpoint) {
+    final favorite = _favoriteFor(endpoint);
+    return IconButton(
+      tooltip: favorite == null
+          ? 'Add to favorites'
+          : favorite.hasPassword
+              ? 'Remove favorite and saved password'
+              : 'Remove favorite',
+      onPressed: !_busy && _favoritesReady && endpoint != null
+          ? () => _toggleFavorite(endpoint)
+          : null,
+      icon: Icon(favorite == null ? Icons.star_border : Icons.star),
     );
   }
 }

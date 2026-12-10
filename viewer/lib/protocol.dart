@@ -16,6 +16,7 @@ enum TransportMode { tcp, webRtc }
 
 class RemoteConnection extends ChangeNotifier {
   Socket? _socket;
+  Completer<bool>? _authentication;
   RTCPeerConnection? _peer;
   RTCDataChannel? _dataChannel;
   Timer? _webRtcRecoveryTimer;
@@ -37,9 +38,11 @@ class RemoteConnection extends ChangeNotifier {
   bool connected = false;
   bool _disposed = false;
 
-  Future<void> connect(String host, int port, String password,
+  Future<bool> connect(String host, int port, String password,
       {TransportMode transport = TransportMode.tcp}) async {
     disconnect();
+    final authentication = Completer<bool>();
+    _authentication = authentication;
     this.transport = transport;
     status = 'Connecting…';
     notifyListeners();
@@ -49,13 +52,19 @@ class RemoteConnection extends ChangeNotifier {
         port,
         timeout: const Duration(seconds: 5),
       );
+      if (_authentication != authentication) {
+        socket.destroy();
+        return false;
+      }
       _socket = socket;
       socket.setOption(SocketOption.tcpNoDelay, true);
       socket.listen(
-        _receive,
+        (data) {
+          if (_socket == socket) _receive(data);
+        },
         onError: (Object error) {
           debugPrint('Viewer TCP error: $error');
-          _fail('Connection error: $error');
+          if (_socket == socket) _fail('Connection error: $error');
         },
         onDone: () {
           debugPrint('Viewer TCP connection closed');
@@ -65,8 +74,18 @@ class RemoteConnection extends ChangeNotifier {
       );
       _send(transport == TransportMode.webRtc ? authWebRtc : auth,
           utf8.encode(password));
+      return await authentication.future.timeout(
+        const Duration(seconds: 10),
+        onTimeout: () {
+          if (_authentication == authentication) {
+            _fail('Authentication timed out');
+          }
+          return false;
+        },
+      );
     } catch (error) {
-      _fail('Cannot connect: $error');
+      if (_authentication == authentication) _fail('Cannot connect: $error');
+      return false;
     }
   }
 
@@ -297,6 +316,9 @@ class RemoteConnection extends ChangeNotifier {
       final payload = Uint8List.sublistView(data, start, start + length);
       switch (type) {
         case authSuccess:
+          final authentication = _authentication;
+          if (authentication == null) break;
+          _authentication = null;
           if (length > 0 && length <= 64) {
             final version = utf8.decode(payload, allowMalformed: true);
             if (RegExp(r'^(v[0-9]+\.[0-9]+\.[0-9]+|development)$')
@@ -309,6 +331,7 @@ class RemoteConnection extends ChangeNotifier {
               ? 'Setting up WebRTC…'
               : 'Connected • waiting for Windows desktop';
           changed = true;
+          authentication.complete(true);
           if (transport == TransportMode.webRtc) unawaited(_startWebRtc());
           break;
         case authFailure:
@@ -421,6 +444,8 @@ class RemoteConnection extends ChangeNotifier {
   }
 
   void disconnect() {
+    _authentication?.complete(false);
+    _authentication = null;
     _webRtcRecoveryTimer?.cancel();
     _webRtcRecoveryTimer = null;
     _webRtcChannelOpen = false;

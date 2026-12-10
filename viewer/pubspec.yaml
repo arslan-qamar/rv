@@ -9,9 +9,11 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  flutter_secure_storage: ^10.3.4
   flutter_webrtc: ^1.6.3
   material_ui: ^1.11.1
   multicast_dns: 0.3.3
+  shared_preferences: ^2.5.3
 
 flutter:
   uses-material-design: true
