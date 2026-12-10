@@ -58,10 +58,17 @@ fn capture(stream: &mut TcpStream, quality: u8, fps: u8, control: &Control) -> R
             previous_bgra.clear();
             previous = Instant::now() - interval;
         }
+        let remaining = interval.saturating_sub(previous.elapsed());
+        if !remaining.is_zero() {
+            thread::sleep(remaining);
+        }
         let is_active = || {
             let state = control.0.lock().unwrap();
-            state.active || state.snapshot
+            state.connected && (state.active || state.snapshot)
         };
+        if !is_active() {
+            continue;
+        }
         let mut frame = match duplication.as_mut().unwrap().acquire_next_frame(33) {
             Ok(frame) => frame,
             Err(CaptureError::Timeout) => continue,
@@ -78,16 +85,9 @@ fn capture(stream: &mut TcpStream, quality: u8, fps: u8, control: &Control) -> R
             previous_bgra.clear();
             continue;
         }
-        let remaining = interval.saturating_sub(previous.elapsed());
-        if !remaining.is_zero() {
-            drop(frame);
-            thread::sleep(remaining);
-            continue;
-        }
-        if !is_active() {
-            drop(frame);
-            duplication = None;
-            previous_bgra.clear();
+        // DXGI can report pointer updates before the first desktop image.
+        // Keep any snapshot request pending until a desktop image arrives.
+        if frame.frame_info().LastPresentTime == 0 {
             continue;
         }
         let buffer = frame.buffer()?;
