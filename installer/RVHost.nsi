@@ -2,6 +2,7 @@ Unicode true
 !include "MUI2.nsh"
 !include "nsDialogs.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 !ifndef BUILDTARGET
   !define BUILDTARGET "x86_64-pc-windows-msvc"
 !endif
@@ -20,12 +21,32 @@ Var PortValue
 Var PasswordValue
 Var ConfirmValue
 Var TempConfig
+Var PreserveConfig
 Page custom ConfigurePage ConfigureLeave
 !insertmacro MUI_PAGE_INSTFILES
 Page custom FinishPage
 !insertmacro MUI_LANGUAGE "English"
 
+Function .onInit
+  ; Keep the SYSTEM updater and its binaries in the protected install directory.
+  StrCpy $INSTDIR "$PROGRAMFILES64\RVHost"
+  SetShellVarContext all
+  ${GetParameters} $0
+  ${GetOptions} $0 "/RECONFIGURE" $1
+  IfErrors 0 done
+  ReadRegStr $0 HKLM "SYSTEM\CurrentControlSet\Services\RVHost" "ImagePath"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$INSTDIR\RVHost.exe"
+  ${AndIf} ${FileExists} "$APPDATA\RVHost\config.json"
+    StrCpy $PreserveConfig "1"
+  ${EndIf}
+  done:
+FunctionEnd
+
 Function ConfigurePage
+  ${If} $PreserveConfig == "1"
+    Abort
+  ${EndIf}
   nsDialogs::Create 1018
   Pop $0
   ReadEnvStr $ComputerName COMPUTERNAME
@@ -86,6 +107,14 @@ Function ConfigureLeave
 FunctionEnd
 
 Section "Install"
+  ${If} ${FileExists} "$INSTDIR\Update-RVHost.ps1"
+    nsExec::ExecToLog /TIMEOUT=200000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-RVHost.ps1" -Mode Unregister'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "Could not stop the RVHost update task."
+      Abort
+    ${EndIf}
+  ${EndIf}
   ; MSVC builds depend on the Microsoft Visual C++ runtime. Install the
   ; official x64 redistributable before launching either executable.
   !if "${BUILDTARGET}" == "x86_64-pc-windows-msvc"
@@ -104,14 +133,23 @@ Section "Install"
   nsExec::ExecToLog 'sc.exe stop RVHost'
   nsExec::ExecToLog 'taskkill.exe /F /IM RVCapture.exe'
   nsExec::ExecToLog 'taskkill.exe /F /IM RVHost.exe'
-  nsExec::ExecToLog 'sc.exe delete RVHost'
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost"'
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost Discovery"'
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost WebRTC"'
+  ${If} $PreserveConfig != "1"
+    nsExec::ExecToLog 'sc.exe delete RVHost'
+    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost"'
+    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost Discovery"'
+    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="RVHost WebRTC"'
+  ${EndIf}
   Sleep 750
   SetOutPath "$INSTDIR"
   File "..\host\target\${BUILDTARGET}\release\RVHost.exe"
   File "..\host\target\${BUILDTARGET}\release\RVCapture.exe"
+  !ifdef ENABLE_UPDATES
+    File "Update-RVHost.ps1"
+  !endif
+  Delete "$INSTDIR\RVHost.previous.exe"
+  ${If} $PreserveConfig == "1"
+    Goto start_service
+  ${EndIf}
   InitPluginsDir
   StrCpy $TempConfig "$PLUGINSDIR\setup-input.txt"
   FileOpen $0 $TempConfig w
@@ -183,6 +221,7 @@ Section "Install"
     MessageBox MB_ICONSTOP "Could not add the WebRTC LAN firewall rule."
     Abort
   ${EndIf}
+  start_service:
   nsExec::ExecToLog 'sc.exe start RVHost'
   Pop $0
   ${If} $0 != 0
@@ -201,17 +240,37 @@ Section "Install"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\RVHost" "DisplayName" "RVHost"
   WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\RVHost" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  !ifdef ENABLE_UPDATES
+    nsExec::ExecToLog '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-RVHost.ps1" -Mode Register'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "RVHost is installed, but its automatic update task could not be registered."
+      Abort
+    ${EndIf}
+  !endif
 SectionEnd
 
 Function FinishPage
   nsDialogs::Create 1018
   Pop $0
-  ${NSD_CreateLabel} 0 0 100% 110u "RVHost installed successfully.$\r$\n$\r$\nDevice: $DeviceName$\r$\nPort: $PortValue$\r$\nMode: VIEW ONLY$\r$\n$\r$\nRVHost starts automatically when Windows starts. RVCapture starts when a user logs in."
+  ${If} $PreserveConfig == "1"
+    ${NSD_CreateLabel} 0 0 100% 110u "RVHost upgraded successfully. Your existing configuration was preserved."
+  ${Else}
+    ${NSD_CreateLabel} 0 0 100% 110u "RVHost installed successfully.$\r$\n$\r$\nDevice: $DeviceName$\r$\nPort: $PortValue$\r$\nMode: VIEW ONLY$\r$\n$\r$\nRVHost starts automatically when Windows starts. RVCapture starts when a user logs in."
+  ${EndIf}
   Pop $0
   nsDialogs::Show
 FunctionEnd
 
 Section "Uninstall"
+  ${If} ${FileExists} "$INSTDIR\Update-RVHost.ps1"
+    nsExec::ExecToLog /TIMEOUT=200000 '"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\Update-RVHost.ps1" -Mode Unregister'
+    Pop $0
+    ${If} $0 != 0
+      MessageBox MB_ICONSTOP "Could not stop the RVHost update task."
+      Abort
+    ${EndIf}
+  ${EndIf}
   ; Remove autostart before terminating the interactive capture agent so it
   ; cannot be relaunched during uninstall.
   DeleteRegValue HKLM "Software\Microsoft\Windows\CurrentVersion\Run" "RVCapture"
@@ -227,6 +286,13 @@ Section "Uninstall"
   DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\RVHost"
   Delete "$INSTDIR\RVHost.exe"
   Delete "$INSTDIR\RVCapture.exe"
+  Delete "$INSTDIR\Update-RVHost.ps1"
+  Delete "$INSTDIR\RVHost.previous.exe"
+  Delete "$INSTDIR\RVHost.download.exe"
+  Delete "$INSTDIR\RVHost.download.exe.backup"
+  Delete "$INSTDIR\update.lock"
+  Delete "$INSTDIR\update.log"
+  Delete "$INSTDIR\update.log.old"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR"
 SectionEnd

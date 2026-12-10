@@ -48,14 +48,20 @@ jobs:
         run: choco install nsis --no-progress -y
       - name: Build installer
         shell: pwsh
-        run: ./build-windows.ps1
-      - name: Name release asset
+        env:
+          RELEASE_TAG: ${{ needs.validate.outputs.tag }}
+        run: ./build-windows.ps1 -ReleaseTag $env:RELEASE_TAG
+      - name: Name Windows release assets
         shell: pwsh
-        run: Copy-Item installer/RVHostSetup.exe RVHost-Windows-x64-Setup.exe
+        run: |
+          Copy-Item installer/RVHostSetup.exe RVHost-Windows-x64-Setup.exe
+          Copy-Item host/target/x86_64-pc-windows-msvc/release/RVHost.exe RVHost-Windows-x64-Service.exe
       - uses: actions/upload-artifact@v6
         with:
           name: release-windows
-          path: RVHost-Windows-x64-Setup.exe
+          path: |
+            RVHost-Windows-x64-Setup.exe
+            RVHost-Windows-x64-Service.exe
           if-no-files-found: error
 
   linux-viewer:

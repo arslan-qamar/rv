@@ -735,6 +735,13 @@ fn webrtc_viewer_session(mut stream: TcpStream, latest: &Latest, key: &[u8; 32])
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 && args[1] == "--version" {
+        println!(
+            "{}",
+            option_env!("RVHOST_RELEASE_TAG").unwrap_or("development")
+        );
+        return Ok(());
+    }
     if args.len() == 3 && args[1] == "--init-file" {
         return init(&args[2]);
     }

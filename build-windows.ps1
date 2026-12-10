@@ -1,4 +1,10 @@
+param(
+    [ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+$')]
+    [string] $ReleaseTag
+)
+
 $ErrorActionPreference = 'Stop'
+$env:RVHOST_RELEASE_TAG = $ReleaseTag
 Set-Location "$PSScriptRoot\host"
 rustup target add x86_64-pc-windows-msvc
 cargo build --release --target x86_64-pc-windows-msvc
@@ -26,6 +32,8 @@ if ((Get-Item $Redistributable).Length -lt 1MB) {
 }
 
 Set-Location "$PSScriptRoot\installer"
-& $MakeNsisPath RVHost.nsi
+$NsisArguments = @()
+if ($ReleaseTag) { $NsisArguments += '/DENABLE_UPDATES' }
+& $MakeNsisPath @NsisArguments RVHost.nsi
 if ($LASTEXITCODE -ne 0) { throw 'NSIS build failed' }
 Write-Host "Installer: $PSScriptRoot\installer\RVHostSetup.exe"
