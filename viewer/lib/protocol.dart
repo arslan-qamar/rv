@@ -33,6 +33,7 @@ class RemoteConnection extends ChangeNotifier {
   int _frames = 0;
   DateTime _fpsSince = DateTime.now();
   String status = 'Disconnected';
+  String? serverVersion;
   bool connected = false;
   bool _disposed = false;
 
@@ -296,6 +297,13 @@ class RemoteConnection extends ChangeNotifier {
       final payload = Uint8List.sublistView(data, start, start + length);
       switch (type) {
         case authSuccess:
+          if (length > 0 && length <= 64) {
+            final version = utf8.decode(payload, allowMalformed: true);
+            if (RegExp(r'^(v[0-9]+\.[0-9]+\.[0-9]+|development)$')
+                .hasMatch(version)) {
+              serverVersion = version;
+            }
+          }
           connected = true;
           status = transport == TransportMode.webRtc
               ? 'Setting up WebRTC…'
@@ -435,6 +443,7 @@ class RemoteConnection extends ChangeNotifier {
     _assembly = null;
     _assemblyId = null;
     _assemblyOffset = 0;
+    serverVersion = null;
     connected = false;
     fps = 0;
     if (!_disposed) notifyListeners();

@@ -38,6 +38,10 @@ use windows_service::{
 };
 
 const NAME: &str = "RVHost";
+const RELEASE_TAG: &str = match option_env!("RVHOST_RELEASE_TAG") {
+    Some(tag) => tag,
+    None => "development",
+};
 const DISCOVERY_TYPE: &str = "_rvhost._tcp.local.";
 type Latest = Arc<(Mutex<Option<Vec<u8>>>, Condvar)>;
 #[derive(Clone, Copy)]
@@ -419,7 +423,7 @@ fn viewer_session(
         write_message(&mut stream, AUTH_FAILURE, &[])?;
         return Ok(());
     }
-    write_message(&mut stream, AUTH_SUCCESS, &[])?;
+    write_message(&mut stream, AUTH_SUCCESS, RELEASE_TAG.as_bytes())?;
     set_viewer_active(activity, true);
     if webrtc {
         return webrtc_viewer_session(stream, latest, key);
@@ -736,10 +740,7 @@ fn webrtc_viewer_session(mut stream: TcpStream, latest: &Latest, key: &[u8; 32])
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && args[1] == "--version" {
-        println!(
-            "{}",
-            option_env!("RVHOST_RELEASE_TAG").unwrap_or("development")
-        );
+        println!("{RELEASE_TAG}");
         return Ok(());
     }
     if args.len() == 3 && args[1] == "--init-file" {

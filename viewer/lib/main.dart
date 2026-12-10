@@ -95,34 +95,35 @@ class _ViewerPageState extends State<ViewerPage> {
         MediaQuery.orientationOf(context) == Orientation.landscape;
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Remote Viewer'),
-        actions: connection.connected
-            ? [
-                IconButton(
-                  tooltip: 'Saved screenshots',
-                  onPressed: () {
-                    connection.loadSnapshots();
-                    Navigator.of(context).push(MaterialPageRoute<void>(
-                      builder: (_) => ScreenshotPage(connection: connection),
-                    ));
-                  },
-                  icon: const Icon(Icons.photo_library_outlined),
-                ),
-                IconButton(
-                  tooltip: 'Fit to screen',
-                  onPressed: () => transform.value = Matrix4.identity(),
-                  icon: const Icon(Icons.fit_screen),
-                ),
-                IconButton(
-                  tooltip: 'Disconnect',
-                  onPressed: () {
-                    connection.disconnect();
-                    transform.value = Matrix4.identity();
-                  },
-                  icon: const Icon(Icons.close),
-                ),
-              ]
-            : null,
+        title: const Text('Remote Viewer', overflow: TextOverflow.ellipsis),
+        actions: [
+          if (connection.connected) ...[
+            IconButton(
+              tooltip: 'Saved screenshots',
+              onPressed: () {
+                connection.loadSnapshots();
+                Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => ScreenshotPage(connection: connection),
+                ));
+              },
+              icon: const Icon(Icons.photo_library_outlined),
+            ),
+            IconButton(
+              tooltip: 'Fit to screen',
+              onPressed: () => transform.value = Matrix4.identity(),
+              icon: const Icon(Icons.fit_screen),
+            ),
+            IconButton(
+              tooltip: 'Disconnect',
+              onPressed: () {
+                connection.disconnect();
+                transform.value = Matrix4.identity();
+              },
+              icon: const Icon(Icons.close),
+            ),
+          ],
+          _VersionLabels(connection: connection),
+        ],
       ),
       body: connection.connected
           ? Column(
@@ -283,6 +284,42 @@ class _ViewerPageState extends State<ViewerPage> {
   }
 }
 
+class _VersionLabels extends StatelessWidget {
+  const _VersionLabels({required this.connection});
+
+  final RemoteConnection connection;
+
+  static const clientVersion = String.fromEnvironment(
+    'RV_VIEWER_VERSION',
+    defaultValue: 'development',
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final serverVersion =
+        connection.serverVersion ?? (connection.connected ? 'Unknown' : '—');
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 4, end: 12),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 112),
+        child: DefaultTextStyle(
+          style: Theme.of(context).textTheme.labelSmall!,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              const Text('Client $clientVersion'),
+              Text('Server $serverVersion'),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class ScreenshotPage extends StatefulWidget {
   const ScreenshotPage({super.key, required this.connection});
   final RemoteConnection connection;
@@ -301,7 +338,10 @@ class _ScreenshotPageState extends State<ScreenshotPage> {
           final connection = widget.connection;
           return Scaffold(
             appBar: AppBar(
-              title: const Text('Saved screenshots'),
+              title: const Text(
+                'Saved screenshots',
+                overflow: TextOverflow.ellipsis,
+              ),
               actions: [
                 IconButton(
                   tooltip: 'Refresh',
@@ -309,6 +349,7 @@ class _ScreenshotPageState extends State<ScreenshotPage> {
                       connection.connected ? connection.loadSnapshots : null,
                   icon: const Icon(Icons.refresh),
                 ),
+                _VersionLabels(connection: connection),
               ],
             ),
             body: !connection.connected
